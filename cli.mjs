@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
+import { liveApi, practiceApi } from "./lib/api.mjs";
+import { demo } from "./lib/demo.mjs";
+import { toPico, toXmr } from "./lib/money.mjs";
+import { serve } from "./lib/serve.mjs";
+import { checkPassphrase, hashPassphrase, home, isSetUp, readConfig, readSwaps, setStopped, writeConfig } from "./lib/store.mjs";
+import { swapper, viewSwap } from "./lib/swaps.mjs";
+import { assertLocal, walletClient } from "./lib/wallet.mjs";
+
+const { version } = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+
+const HELP = `crypto-train-agent ${version}
+
+Lets your own AI agent swap Monero through Crypto Train, from a wallet on this
+computer, inside limits you set. Your keys stay in your wallet.
+
+  demo                                     watch an example, with no real money
+  init                                     set up, with test coins or real Monero
+  payout add NAME COIN NETWORK ADDRESS     save where swaps may pay out
+  payout remove NAME
+  limits                                   show limits and what was spent
+  limits set KEY VALUE                     perSwapXmr, perDayXmr, maxFeeXmr, maxLossPercent
+  pending                                  swaps waiting for your approval
+  approve ID                               look at one and pay it
+  reject ID
+  auto on | auto off                       let the agent pay inside the limits
+  status ID
+  stop | start                             block or allow all payments
+  check                                    test the wallet connection
+  serve                                    the agent's connection (your agent runs this)
+`;
+
+async function ask(q, { hidden = false } = {}) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("This has to be done by a person in a terminal.");
+  let mute = false;
+  const out = new Writable({ write: (c, e, cb) => { if (!mute) process.stdout.write(c, e); cb(); } });
+  const rl = createInterface({ input: process.stdin, output: out, terminal: true });
+  const p = rl.question(q);
+  mute = hidden;
+  const a = await p;
+  rl.close();
+  if (hidden) process.stdout.write("\n");
+  return a.trim();
+}
+
+/** Asked before anything that widens what an agent may do. */
+async function owner(conf) {
+  if (!checkPassphrase(await ask("Passphrase: ", { hidden: true }), conf.passphrase)) throw new Error("Wrong passphrase. Nothing was changed or paid.");
+}
+
+function engine() {
+  const c = readConfig();
+  return swapper({ wallet: walletClient(c.wallet), api: c.network === "mainnet" ? liveApi() : practiceApi(c.practiceDeposit) });
+}
+
+const commands = {
+  demo: () => demo(),
+
+  async init() {
+    if (isSetUp()) throw new Error(`Already set up in ${home()}.`);
+    console.log("Use a separate wallet that holds only what you could afford to lose.\n");
+    const real = (await ask("Use test coins, or real Monero? [test/real] ")).toLowerCase() === "real";
+    if (real && (await ask("Payments with real Monero cannot be undone. Type REAL to go on: ")) !== "REAL") throw new Error("Stopped. Nothing was set up.");
+    const url = (await ask("Wallet address [http://127.0.0.1:18083]: ")) || "http://127.0.0.1:18083";
+    assertLocal(url);
+    const user = await ask("Wallet RPC user: ");
+    const password = await ask("Wallet RPC password: ", { hidden: true });
+    if (!user || !password || user.includes('"')) throw new Error("The wallet needs an RPC login (--rpc-login user:password).");
+    const wallet = { url, user, password };
+    const network = real ? "mainnet" : "stagenet";
+    const found = await walletClient(wallet).network();
+    if (found !== network) throw new Error(`That wallet is on ${found}, not ${network}.`);
+    const practiceDeposit = real ? undefined : await ask("A second test-network address, to receive the practice payments: ");
+    const pass = await ask("Choose a passphrase for approving payments. Do not give it to your agent: ", { hidden: true });
+    if (pass.length < 10) throw new Error("Use at least 10 characters.");
+    if ((await ask("Again: ", { hidden: true })) !== pass) throw new Error("They did not match.");
+    writeConfig({ network, wallet, ...(practiceDeposit ? { practiceDeposit } : {}), approval: "ask", allowReported: false, passphrase: hashPassphrase(pass), payouts: {}, limits: { perSwapXmr: "0.1", perDayXmr: "0.2", maxFeeXmr: "0.001", maxLossPercent: 2 } });
+    console.log(`\nReady on ${network}. Limits: 0.1 XMR per swap, 0.2 XMR in 24 hours, and you approve each payment.\nNext: crypto-train-agent payout add NAME COIN NETWORK ADDRESS`);
+  },
+
+  async payout(action, name, currency, network, address, memo) {
+    const c = readConfig();
+    if (action === "remove") {
+      if (!Object.hasOwn(c.payouts, name)) throw new Error("No payout with that name.");
+      delete c.payouts[name];
+    } else {
+      if (action !== "add" || !address || !/^[a-z0-9-]{1,30}$/.test(name)) throw new Error("Use: payout add NAME COIN NETWORK ADDRESS [MEMO]. The name is lower-case letters, digits and hyphens.");
+      if (Object.hasOwn(c.payouts, name)) throw new Error("That name is taken. Remove it first.");
+      const p = { currency: currency.toLowerCase(), network: network.toLowerCase(), address, ...(memo ? { memo } : {}) };
+      if (c.network === "mainnet")
+        await liveApi().preview({ provider: "baltex", fromCurrency: "xmr", fromNetwork: "xmr", toCurrency: p.currency, toNetwork: p.network, fromAmount: 1, address, ...(memo ? { extraId: memo } : {}) });
+      console.log(`${name}: ${p.currency.toUpperCase()} on ${p.network}\n${address}\nCompare all of it with your wallet.`);
+      await owner(c);
+      c.payouts[name] = p;
+    }
+    writeConfig(c);
+    console.log("Saved.");
+  },
+
+  async limits(action, key, value) {
+    const c = readConfig();
+    if (action === "set") {
+      if (!Object.hasOwn(c.limits, key)) throw new Error(`Unknown limit. One of: ${Object.keys(c.limits).join(", ")}.`);
+      if (key === "maxLossPercent") {
+        const n = Number(value);
+        if (!(n >= 0 && n <= 20)) throw new Error("A percentage from 0 to 20.");
+        await owner(c);
+        c.limits[key] = n;
+      } else {
+        const p = toPico(value);
+        if (p > toPico(100)) throw new Error("100 XMR is the most this program allows.");
+        await owner(c);
+        c.limits[key] = toXmr(p);
+      }
+      writeConfig(c);
+    }
+    console.log(JSON.stringify(engine().limits(), null, 2));
+  },
+
+  async pending() {
+    const rows = Object.values(readSwaps()).filter((s) => s.state === "opened");
+    console.log(rows.length ? JSON.stringify(rows.map(viewSwap), null, 2) : "Nothing is waiting.");
+  },
+
+  async approve(id) {
+    const c = readConfig();
+    const s = readSwaps()[id];
+    if (!s) throw new Error("No swap with that id.");
+    const v = viewSwap(s);
+    console.log(`\nSend      ${v.send}${c.network === "mainnet" ? "" : " (test coins)"}\nReceive   ${v.receive}\nPaid to   ${v.payout}: ${v.payoutAddress}\nThrough   ${v.service}, order ${v.orderId}\n${v.notices.map((n) => `Note      ${n}`).join("\n")}\n\nA payment cannot be undone.`);
+    await owner(c);
+    const paid = await engine().pay(id, { approved: true });
+    console.log(`Sent. Network fee ${paid.networkFee}. Follow it with: crypto-train-agent status ${id}`);
+  },
+
+  async reject(id) { await engine().reject(id); console.log("Rejected. Nothing was paid."); },
+
+  async auto(on) {
+    const c = readConfig();
+    if (on !== "on" && on !== "off") throw new Error("Use: auto on, or auto off.");
+    if (on === "on") {
+      console.log(`Your agent will be able to send up to ${c.limits.perSwapXmr} XMR per swap and ${c.limits.perDayXmr} XMR in 24 hours without asking you.`);
+      await owner(c);
+    }
+    c.approval = on === "on" ? "auto" : "ask";
+    writeConfig(c);
+    console.log(on === "on" ? "Automatic payments are on." : "You approve each payment.");
+  },
+
+  async status(id) { console.log(JSON.stringify(await engine().status(id), null, 2)); },
+  async stop() { setStopped(true); console.log("Stopped. Nothing will be paid until you run: crypto-train-agent start"); },
+  async start() { await owner(readConfig()); setStopped(false); console.log("Payments are allowed again."); },
+
+  async check() {
+    const c = readConfig();
+    const w = walletClient(c.wallet);
+    const network = await w.network();
+    if (network !== c.network) throw new Error(`The wallet is on ${network}, not ${c.network}.`);
+    console.log(`Wallet found on ${network}. Available: ${toXmr((await w.balance()).unlocked_balance)} XMR.`);
+  },
+
+  async serve() { await serve(engine(), version); },
+};
+
+const [name, ...args] = process.argv.slice(2);
+if (!Object.hasOwn(commands, name ?? "")) {
+  console.log(HELP);
+  process.exit(name && !/^(-h|--help|help)$/.test(name) ? 1 : 0);
+}
+try {
+  await commands[name](...args);
+} catch (e) {
+  console.error(e.message);
+  process.exit(1);
+}

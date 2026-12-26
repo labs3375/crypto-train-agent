@@ -1,16 +1,35 @@
+![crypto-train-agent: your AI agent swaps Monero, inside limits you set](.github/images/banner.png)
+
 # crypto-train-agent
+
+[Website](https://www.crypto-train.com/agents) · [Set up](#set-up) · [What it does not protect against](#what-it-does-not-protect-against) · [Payment rules in the code](lib/swaps.mjs)
 
 A guard between your own AI agent and your Monero wallet. It lets the agent swap Monero through [Crypto Train](https://www.crypto-train.com/agents), from a wallet on your computer, inside limits you set.
 
-**Status: new, and not reviewed by anyone outside Crypto Train.** It is tested against the real `monero-wallet-rpc` on a private network, including lost connections and repeated payments. No swap with real money has been made through it yet, so start with an amount you would not mind losing.
+> [!WARNING]
+> **New, and not reviewed by anyone outside Crypto Train.** It is tested against the real `monero-wallet-rpc` on a private network, including lost connections and repeated payments. No swap with real money has been made through it yet, so start with an amount you would not mind losing.
 
 Your keys stay in your wallet. This program asks the wallet, on the same computer, to send one payment to one swap service. Crypto Train never holds your coins.
 
+```mermaid
+flowchart LR
+  A[Your AI agent] -- asks for a swap --> G[crypto-train-agent]
+  Y[You] -- limits, payouts, approval --> G
+  G -- opens the order --> C[Crypto Train]
+  G -- one payment --> W[Your Monero wallet]
+  W -- XMR --> S[Swap service]
+  S -- payout --> P[Your saved address]
+```
+
 ## What the agent can and cannot do
 
-It can compare services, open an order for a payout you saved, and ask for it to be paid.
+| The agent can | Only you can |
+| --- | --- |
+| Compare services | Save a payout address |
+| Open an order for a payout you saved | Raise a limit |
+| Ask for that order to be paid | Approve a payment |
 
-It cannot give an address of its own, raise a limit, or approve a payment. Those are commands you run in your terminal, with a passphrase.
+Your side is commands you run in your terminal, with a passphrase.
 
 - Every payment needs your approval unless you turn on automatic payments.
 - Limits: 0.1 XMR per swap and 0.2 XMR in 24 hours to start with. A network fee over 0.001 XMR is refused.
@@ -19,7 +38,10 @@ It cannot give an address of its own, raise a limit, or approve a payment. Those
 
 ## What it does not protect against
 
-**An agent that can run commands as your user can get around this program.** It could edit the settings, or talk to the wallet directly. The limits stop mistakes and most tricks, not that. So:
+> [!IMPORTANT]
+> **An agent that can run commands as your user can get around this program.** It could edit the settings, or talk to the wallet directly. The limits stop mistakes and most tricks, not that.
+
+So:
 
 - Use a separate wallet that holds only what you could afford to lose. This is the limit that always holds.
 - Better, run the wallet and this program under another user account or on another machine.
@@ -39,6 +61,8 @@ Read it before you run it, or have your own agent read it. The rules about money
 ## See it first
 
 `node cli.mjs demo` shows an agent and its user going through a swap, with a pretend wallet and nothing online.
+
+![The demo: the agent is refused when it tries to pay without approval, go over the limit, or use an unknown address](.github/images/demo.png)
 
 ## Set up
 

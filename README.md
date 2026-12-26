@@ -12,7 +12,7 @@ A guard between your own AI agent and your Monero wallet. It lets the agent swap
 Your keys stay in your wallet. This program asks the wallet, on the same computer, to send one payment to one swap service. Crypto Train never holds your coins.
 
 ```mermaid
-flowchart LR
+flowchart TD
   A[Your AI agent] -- asks for a swap --> G[crypto-train-agent]
   Y[You] -- limits, payouts, approval --> G
   G -- opens the order --> C[Crypto Train]

@@ -49,6 +49,12 @@ async function ask(q, { hidden = false } = {}) {
   return a.trim();
 }
 
+/**
+ * Text from Crypto Train or a swap service, made safe to print: control
+ * characters could move the cursor and draw a different address over the real one.
+ */
+const safe = (v) => String(v ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
+
 /** Asked before anything that widens what an agent may do. */
 async function owner(conf) {
   if (!checkPassphrase(await ask("Passphrase: ", { hidden: true }), conf.passphrase)) throw new Error("Wrong passphrase. Nothing was changed or paid.");
@@ -153,7 +159,7 @@ const commands = {
     const s = findSwap(id);
     if (s.mode === "hand") throw new Error(`You pay this swap yourself. Run: crypto-train-agent pay ${s.id}`);
     const v = viewSwap(s);
-    console.log(`\nSend      ${v.send}${c.network === "mainnet" ? "" : " (test coins)"}\nReceive   ${v.receive}\nPaid to   ${v.payout}: ${v.payoutAddress}\nThrough   ${v.service}, order ${v.orderId}\n${v.notices.map((n) => `Note      ${n}`).join("\n")}\n\nA payment cannot be undone.`);
+    console.log(safe(`\nSend      ${v.send}${c.network === "mainnet" ? "" : " (test coins)"}\nReceive   ${v.receive}\nPaid to   ${v.payout}: ${v.payoutAddress}\nThrough   ${v.service}, order ${v.orderId}\n${v.notices.map((n) => `Note      ${n}`).join("\n")}\n\nA payment cannot be undone.`));
     await owner(c);
     const paid = await engine().pay(id, { approved: true });
     console.log(`Sent. Network fee ${paid.networkFee}. Follow it with: crypto-train-agent status ${id}`);
@@ -164,7 +170,7 @@ const commands = {
     if (s.mode !== "hand") throw new Error(`This swap is paid from your wallet by this program. Use: crypto-train-agent approve ${s.id}`);
     if (s.state !== "opened") throw new Error(`This swap is "${s.state}".`);
     const v = viewSwap(s);
-    console.log(`\nSend      ${v.send}\nTo        ${s.deposit}${s.memo ? `\nMemo      ${s.memo}   (required: a payment without it can be lost)` : ""}\nReceive   ${v.receive}\nPaid to   ${v.payout}: ${v.payoutAddress}\nThrough   ${v.service}, order ${v.orderId}${v.notices.map((n) => `\nNote      ${n}`).join("")}\n\nDeposit page, with a QR code and the order's progress:\n${s.payPage}\n\nCheck that the page shows the same address and amount. A payment cannot be undone.`);
+    console.log(safe(`\nSend      ${v.send}\nTo        ${s.deposit}${s.memo ? `\nMemo      ${s.memo}   (required: a payment without it can be lost)` : ""}\nReceive   ${v.receive}\nPaid to   ${v.payout}: ${v.payoutAddress}\nThrough   ${v.service}, order ${v.orderId}${v.notices.map((n) => `\nNote      ${n}`).join("")}\n\nDeposit page, with a QR code and the order's progress:\n${s.payPage}\n\nCheck that the page shows the same address and amount. A payment cannot be undone.`));
     if (flag !== "--no-open") openPage(s.payPage);
   },
 

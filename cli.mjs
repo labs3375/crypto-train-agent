@@ -7,7 +7,7 @@ import { demo } from "./lib/demo.mjs";
 import { toPico, toXmr } from "./lib/money.mjs";
 import { serve } from "./lib/serve.mjs";
 import { checkPassphrase, hashPassphrase, home, isSetUp, readConfig, readSwaps, setStopped, writeConfig } from "./lib/store.mjs";
-import { swapper, viewSwap } from "./lib/swaps.mjs";
+import { findSwap, swapper, viewSwap } from "./lib/swaps.mjs";
 import { assertLocal, walletClient } from "./lib/wallet.mjs";
 
 const { version } = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"));
@@ -127,8 +127,7 @@ const commands = {
 
   async approve(id) {
     const c = readConfig();
-    const s = readSwaps()[id];
-    if (!s) throw new Error("No swap with that id.");
+    const s = findSwap(id);
     const v = viewSwap(s);
     console.log(`\nSend      ${v.send}${c.network === "mainnet" ? "" : " (test coins)"}\nReceive   ${v.receive}\nPaid to   ${v.payout}: ${v.payoutAddress}\nThrough   ${v.service}, order ${v.orderId}\n${v.notices.map((n) => `Note      ${n}`).join("\n")}\n\nA payment cannot be undone.`);
     await owner(c);

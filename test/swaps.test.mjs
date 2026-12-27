@@ -49,6 +49,22 @@ test("opens, pays once, and never again", async () => {
   await assert.rejects(make().pay(s.id), /not be paid again/);
   assert.deepEqual(sent, ["4DEP1"]);
 });
+test("the service's order id finds the swap, and still pays once", async () => {
+  const s = await go();
+  assert.notEqual(s.id, s.orderId);
+  assert.equal((await make().status(s.orderId)).id, s.id);
+  const r = await Promise.allSettled([make().pay(s.orderId), make().pay(s.id)]);
+  assert.equal(r.filter((x) => x.status === "fulfilled").length, 1);
+  await assert.rejects(make().pay(s.orderId), /not be paid again/);
+  assert.deepEqual(sent, ["4DEP1"]);
+});
+test("an order id that two swaps share pays neither", async () => {
+  const a = await go("0.02"), b = await go("0.02");
+  saveSwap({ ...readSwaps()[b.id], orderId: a.orderId });
+  await assert.rejects(make().pay(a.orderId), /No swap with that id/);
+  await assert.rejects(make().pay("constructor"), /No swap with that id/);
+  assert.equal(sent.length, 0);
+});
 test("two payments at the same moment send one", async () => {
   const s = await go();
   const r = await Promise.allSettled([make().pay(s.id), make().pay(s.id), make().pay(s.id)]);

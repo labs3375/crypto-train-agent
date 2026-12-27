@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
@@ -7,7 +8,7 @@ import { demo } from "./lib/demo.mjs";
 import { toPico, toXmr } from "./lib/money.mjs";
 import { serve } from "./lib/serve.mjs";
 import { checkPassphrase, hashPassphrase, home, isSetUp, readConfig, readSwaps, setStopped, writeConfig } from "./lib/store.mjs";
-import { findSwap, swapper, viewSwap } from "./lib/swaps.mjs";
+import { DEPOSIT_PAGE, findSwap, swapper, viewSwap } from "./lib/swaps.mjs";
 import { assertLocal, walletClient } from "./lib/wallet.mjs";
 
 const { version } = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"));
@@ -15,7 +16,8 @@ const { version } = JSON.parse(fs.readFileSync(new URL("./package.json", import.
 const HELP = `crypto-train-agent ${version}
 
 Lets your own AI agent swap Monero through Crypto Train, from a wallet on this
-computer, inside limits you set. Your keys stay in your wallet.
+computer, inside limits you set. Your keys stay in your wallet. Swaps from other
+coins are opened by the agent and paid by you, from a deposit page with a QR code.
 
   demo                                     watch an example, with no real money
   init                                     set up, with test coins or real Monero
@@ -24,6 +26,7 @@ computer, inside limits you set. Your keys stay in your wallet.
   limits                                   show limits and what was spent
   limits set KEY VALUE                     perSwapXmr, perDayXmr, maxFeeXmr, maxLossPercent
   pending                                  swaps waiting for your approval
+  pay ID                                   open the deposit page of a swap you pay by hand
   approve ID                               look at one and pay it
   reject ID
   auto on | auto off                       let the agent pay inside the limits
@@ -51,9 +54,20 @@ async function owner(conf) {
   if (!checkPassphrase(await ask("Passphrase: ", { hidden: true }), conf.passphrase)) throw new Error("Wrong passphrase. Nothing was changed or paid.");
 }
 
+const NO_WALLET = new Proxy({}, { get: () => async () => { throw new Error("No wallet is set up here, so swaps are paid by hand."); } });
+
 function engine() {
   const c = readConfig();
-  return swapper({ wallet: walletClient(c.wallet), api: c.network === "mainnet" ? liveApi() : practiceApi(c.practiceDeposit) });
+  return swapper({ wallet: c.wallet ? walletClient(c.wallet) : NO_WALLET, api: c.network === "mainnet" ? liveApi() : practiceApi(c.practiceDeposit) });
+}
+
+/** The browser, with the address as one argument and no shell, and only for a deposit page of ours. */
+function openPage(url) {
+  if (!DEPOSIT_PAGE.test(url)) throw new Error("That is not a Crypto Train deposit page.");
+  const [cmd, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["explorer.exe", [url]] : ["xdg-open", [url]];
+  const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+  child.on("error", () => console.log("Could not open a browser. Open the address above yourself."));
+  child.unref();
 }
 
 const commands = {
@@ -62,6 +76,15 @@ const commands = {
   async init() {
     if (isSetUp()) throw new Error(`Already set up in ${home()}.`);
     console.log("Use a separate wallet that holds only what you could afford to lose.\n");
+    const handOnly = (await ask("Should this program pay from a Monero wallet on this computer? Answer no to pay every swap yourself, from a deposit page. [yes/no] ")).toLowerCase().startsWith("n");
+    if (handOnly) {
+      const pass = await ask("Choose a passphrase for saving payouts. Do not give it to your agent: ", { hidden: true });
+      if (pass.length < 10) throw new Error("Use at least 10 characters.");
+      if ((await ask("Again: ", { hidden: true })) !== pass) throw new Error("They did not match.");
+      writeConfig({ network: "mainnet", wallet: null, approval: "ask", allowReported: false, passphrase: hashPassphrase(pass), payouts: {}, limits: { perSwapXmr: "0.1", perDayXmr: "0.2", maxFeeXmr: "0.001", maxLossPercent: 2 } });
+      console.log("\nReady. Your agent opens swaps, and you pay each one yourself with: crypto-train-agent pay ID\nNext: crypto-train-agent payout add NAME COIN NETWORK ADDRESS");
+      return;
+    }
     const real = (await ask("Use test coins, or real Monero? [test/real] ")).toLowerCase() === "real";
     if (real && (await ask("Payments with real Monero cannot be undone. Type REAL to go on: ")) !== "REAL") throw new Error("Stopped. Nothing was set up.");
     const url = (await ask("Wallet address [http://127.0.0.1:18083]: ")) || "http://127.0.0.1:18083";
@@ -128,11 +151,21 @@ const commands = {
   async approve(id) {
     const c = readConfig();
     const s = findSwap(id);
+    if (s.mode === "hand") throw new Error(`You pay this swap yourself. Run: crypto-train-agent pay ${s.id}`);
     const v = viewSwap(s);
     console.log(`\nSend      ${v.send}${c.network === "mainnet" ? "" : " (test coins)"}\nReceive   ${v.receive}\nPaid to   ${v.payout}: ${v.payoutAddress}\nThrough   ${v.service}, order ${v.orderId}\n${v.notices.map((n) => `Note      ${n}`).join("\n")}\n\nA payment cannot be undone.`);
     await owner(c);
     const paid = await engine().pay(id, { approved: true });
     console.log(`Sent. Network fee ${paid.networkFee}. Follow it with: crypto-train-agent status ${id}`);
+  },
+
+  async pay(id, flag) {
+    const s = findSwap(id);
+    if (s.mode !== "hand") throw new Error(`This swap is paid from your wallet by this program. Use: crypto-train-agent approve ${s.id}`);
+    if (s.state !== "opened") throw new Error(`This swap is "${s.state}".`);
+    const v = viewSwap(s);
+    console.log(`\nSend      ${v.send}\nTo        ${s.deposit}${s.memo ? `\nMemo      ${s.memo}   (required: a payment without it can be lost)` : ""}\nReceive   ${v.receive}\nPaid to   ${v.payout}: ${v.payoutAddress}\nThrough   ${v.service}, order ${v.orderId}${v.notices.map((n) => `\nNote      ${n}`).join("")}\n\nDeposit page, with a QR code and the order's progress:\n${s.payPage}\n\nCheck that the page shows the same address and amount. A payment cannot be undone.`);
+    if (flag !== "--no-open") openPage(s.payPage);
   },
 
   async reject(id) { await engine().reject(id); console.log("Rejected. Nothing was paid."); },
@@ -155,6 +188,10 @@ const commands = {
 
   async check() {
     const c = readConfig();
+    if (!c.wallet) {
+      console.log("No wallet is set up here: every swap is paid by you, from its deposit page.");
+      return;
+    }
     const w = walletClient(c.wallet);
     const network = await w.network();
     if (network !== c.network) throw new Error(`The wallet is on ${network}, not ${c.network}.`);

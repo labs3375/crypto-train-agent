@@ -1,22 +1,12 @@
 {
   "name": "crypto-train-agent",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "license": "MIT",
   "homepage": "https://www.crypto-train.com/agents",
-  "description": "Lets your own AI agent swap Monero through Crypto Train from a wallet on your computer, inside limits you set.",
+  "description": "Lets your own AI agent swap Monero through Crypto Train from a wallet on your computer, inside limits you set, and open swaps from other coins for you to pay.",
   "type": "module",
-  "bin": {
-    "crypto-train-agent": "./cli.mjs"
-  },
-  "engines": {
-    "node": ">=20"
-  },
-  "scripts": {
-    "test": "node --test test/"
-  },
-  "dependencies": {},
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/labs3375/crypto-train-agent.git"
-  }
+  "bin": { "crypto-train-agent": "./cli.mjs" },
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test test/" },
+  "dependencies": {}
 }

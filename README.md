@@ -6,6 +6,8 @@
 
 A guard between your own AI agent and your Monero wallet. It lets the agent swap Monero through [Crypto Train](https://www.crypto-train.com/agents), from a wallet on your computer, inside limits you set.
 
+It can also open swaps from any other coin, such as BTC, for you to pay yourself: from a deposit page on crypto-train.com with a QR code. For those you need no wallet set up here.
+
 > [!WARNING]
 > **New, and not reviewed by anyone outside Crypto Train.** It is tested against the real `monero-wallet-rpc` on a private network, including lost connections and repeated payments. No swap with real money has been made through it yet, so start with an amount you would not mind losing.
 
@@ -98,6 +100,18 @@ To practise with test coins, add the word `stagenet` when making the wallet (`--
 4. `node cli.mjs status ID` follows it to the payout.
 
 `node cli.mjs stop` blocks all payments at once.
+
+## Paying by hand, for any coin
+
+Your agent can open a swap from a coin this program cannot send, for example "Swap 0.002 BTC to my savings payout". You pay it yourself:
+
+1. The agent opens the order and gives you an id. It checks the payout is the one you saved, and the amount and the price.
+2. Run `node cli.mjs pay ID` in your own terminal. It shows the terms and opens the order's deposit page on crypto-train.com, with the amount, the address, a QR code and an "Open in my wallet" button.
+3. Check that the page shows the same address and amount, then pay from your own wallet. The page follows the order to the payout.
+
+Open the page with this command, not from a link the agent writes: an agent that was tricked could give you a page of its own. The command takes the address only from Crypto Train's answer, and opens only a crypto-train.com/deposit page.
+
+The XMR limits do not apply here, because this program sends nothing: your own payment is the approval. If you saved a payout in the coin you are sending, it is used as the refund address. To use only this way, answer no to the wallet question in `init`. It works with real coins only.
 
 ## Connect an agent
 

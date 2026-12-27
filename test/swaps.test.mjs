@@ -16,7 +16,7 @@ let sent, conf, wallet, api, order;
 beforeEach(() => {
   process.env.CRYPTO_TRAIN_AGENT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "cta-"));
   sent = [];
-  conf = { network: "mainnet", approval: "auto", allowReported: false, passphrase: hashPassphrase("correct horse"), payouts: { mine: { currency: "usdt", network: "tron", address: "TMINE" } }, limits: { perSwapXmr: "0.1", perDayXmr: "0.2", maxFeeXmr: "0.001", maxLossPercent: 2 } };
+  conf = { network: "mainnet", wallet: { url: "http://127.0.0.1:18083" }, approval: "auto", allowReported: false, passphrase: hashPassphrase("correct horse"), payouts: { mine: { currency: "usdt", network: "tron", address: "TMINE" } }, limits: { perSwapXmr: "0.1", perDayXmr: "0.2", maxFeeXmr: "0.001", maxLossPercent: 2 } };
   writeConfig(conf);
   let n = 0;
   wallet = {
@@ -179,4 +179,58 @@ test("the demo runs and leaves no trace", async () => {
   try { await demo({ pause: 0 }); } finally { console.log = log; }
   assert.equal(lines.filter((x) => x.startsWith("Refused") || x.includes("mRefused")).length, 4);
   assert.deepEqual(readSwaps(), {});
+});
+
+// Paying by hand (0.3.0)
+const PAGE = "https://www.crypto-train.com/deposit/" + "a".repeat(32);
+function handApi() {
+  api.open = async (a) => ({ order: { id: "h1" }, pay: { amount: a.fromAmount, currency: a.fromCurrency, address: "bc1qdeposit", ...order.pay }, receive: { expected: 20, address: a.address }, payPage: PAGE, notices: [], ...order.top });
+}
+test("a BTC swap is opened for the user to pay, and this program never sends it", async () => {
+  handApi();
+  let opened;
+  const open = api.open;
+  api.open = async (a) => { opened = a; return open(a); };
+  const s = await make().start({ amount: "0.02", fromCoin: "btc", fromNetwork: "btc", payout: "mine" });
+  assert.equal(s.payPage, PAGE);
+  assert.equal(s.send, "0.02 BTC (btc)");
+  assert.match(s.next, /crypto-train-agent pay /);
+  assert.equal(opened.fromCurrency, "btc");
+  assert.equal(opened.refundAddress, undefined);
+  await assert.rejects(make().pay(s.id), /paid by the user/);
+  await assert.rejects(make().pay(s.id, { approved: true }), /paid by the user/);
+  assert.equal(sent.length, 0);
+  assert.equal((await make().status(s.id)).order.status, "finished");
+});
+test("a hand swap is not paid without our deposit page, or with a different payout or amount", async () => {
+  handApi();
+  const go2 = () => make().start({ amount: "0.02", fromCoin: "btc", fromNetwork: "btc", payout: "mine" });
+  order.top = { payPage: "https://evil.example/deposit/" + "a".repeat(32) };
+  await assert.rejects(go2(), /no deposit page/);
+  order.top = { receive: { expected: 20, address: "TOTHER" } };
+  await assert.rejects(go2(), /payout address/);
+  order.top = {};
+  order.pay = { amount: 0.03 };
+  await assert.rejects(go2(), /amount asked for/);
+  order.pay = { currency: "ltc" };
+  await assert.rejects(go2(), /not in BTC/);
+  assert.equal(Object.keys(readSwaps()).length, 0);
+});
+test("a saved payout of the same coin is used as the refund address", async () => {
+  handApi();
+  writeConfig({ ...conf, payouts: { ...conf.payouts, cold: { currency: "btc", network: "btc", address: "bc1qmine" } } });
+  let opened;
+  const open = api.open;
+  api.open = async (a) => { opened = a; return open(a); };
+  await make().start({ amount: "0.02", fromCoin: "btc", fromNetwork: "btc", payout: "mine" });
+  assert.equal(opened.refundAddress, "bc1qmine");
+});
+test("without a wallet, XMR is paid by hand too; with test coins, nothing is", async () => {
+  handApi();
+  writeConfig({ ...conf, wallet: null });
+  const s = await make().start({ amountXmr: "0.05", payout: "mine" });
+  assert.equal(s.paidBy, "the user, from their own wallet");
+  writeConfig({ ...conf, network: "stagenet" });
+  await assert.rejects(make().start({ amount: "0.02", fromCoin: "btc", fromNetwork: "btc", payout: "mine" }), /real coins only/);
+  for (const bad of ["1e3", "-1", "", "abc", "0"]) await assert.rejects(make().start({ amount: bad, fromCoin: "btc", fromNetwork: "btc", payout: "mine" }));
 });
